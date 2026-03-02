@@ -32,7 +32,10 @@ func buildBinary(cfg *Config, p Platform, version string) (string, error) {
 	logInfo("Building for %s/%s...", p.OS, p.Arch)
 
 	// Construct ldflags
-	ldflags := fmt.Sprintf("-s -w -X main.version=%s", version)
+	ldflags := fmt.Sprintf("-X main.version=%s", version)
+	if cfg.Strip {
+		ldflags = fmt.Sprintf("-s -w %s", ldflags)
+	}
 	if cfg.LDFlags != "" {
 		ldflags += " " + cfg.LDFlags
 	}

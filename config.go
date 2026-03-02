@@ -33,6 +33,7 @@ type Config struct {
 	// Build
 	Platforms []Platform
 	LDFlags   string // additional ldflags for go build
+	Strip     bool   // strip debug symbols from binaries (-s -w)
 	DistDir   string
 
 	// Release
@@ -78,12 +79,14 @@ func parseFlags() *Config {
 		Platforms: DefaultPlatforms,
 		DistDir:   ".dist",
 		BumpType:  "minor",
+		Strip:     true, // Strip debug symbols by default
 		Dir:       ".",
 	}
 
 	var includes stringSliceFlag
 	var platformStr string
 	var showVersion bool
+	var noStrip bool
 
 	flag.StringVar(&cfg.ProjectName, "project", "", "project name (default: auto-detect from go.mod)")
 	flag.StringVar(&cfg.Branch, "branch", "", "branch to push (default: current branch)")
@@ -91,6 +94,7 @@ func parseFlags() *Config {
 	flag.Var(&includes, "include", "extra file or glob to include in archives (repeatable)")
 	flag.BoolVar(&cfg.NoDefaultExtras, "no-extras", false, "skip auto-detecting README/LICENSE/CHANGELOG")
 	flag.StringVar(&cfg.LDFlags, "ldflags", "", "additional ldflags for go build")
+	flag.BoolVar(&noStrip, "no-strip", false, "disable stripping debug symbols (keep -s -w out of ldflags)")
 	flag.BoolVar(&cfg.SkipConfirm, "skip-confirm", false, "skip interactive confirmation prompt")
 	flag.BoolVar(&cfg.SkipTests, "skip-tests", false, "skip running go test ./...")
 	flag.StringVar(&cfg.DistDir, "dist", ".dist", "output directory for distribution archives")
@@ -115,6 +119,11 @@ func parseFlags() *Config {
 	}
 
 	cfg.ExtraFiles = []string(includes)
+
+	// Handle -no-strip flag
+	if noStrip {
+		cfg.Strip = false
+	}
 
 	// Parse positional argument (bump type)
 	if flag.NArg() > 0 {
