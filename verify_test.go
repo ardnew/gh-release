@@ -270,6 +270,72 @@ func TestVerifyGitPushAccess_HasRemote(t *testing.T) {
 	}
 }
 
+func TestVerifyGitPushAccess_SSHRemote(t *testing.T) {
+	dir := t.TempDir()
+	repo, err := git.PlainInit(dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Create initial commit
+	wt, _ := repo.Worktree()
+	testFile := dir + "/test.txt"
+	os.WriteFile(testFile, []byte("test"), 0o644)
+	wt.Add("test.txt")
+	_, err = wt.Commit("initial commit", &git.CommitOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Add SSH remote
+	_, err = repo.CreateRemote(&config.RemoteConfig{
+		Name: "origin",
+		URLs: []string{"git@github.com:test/example.git"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Should not fail - SSH remotes skip verification
+	err = verifyGitPushAccess(repo, "test_token")
+	if err != nil {
+		t.Errorf("verifyGitPushAccess should not fail for SSH remotes: %v", err)
+	}
+}
+
+func TestVerifyGitPushAccess_SSHProtocolRemote(t *testing.T) {
+	dir := t.TempDir()
+	repo, err := git.PlainInit(dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Create initial commit
+	wt, _ := repo.Worktree()
+	testFile := dir + "/test.txt"
+	os.WriteFile(testFile, []byte("test"), 0o644)
+	wt.Add("test.txt")
+	_, err = wt.Commit("initial commit", &git.CommitOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Add SSH protocol remote
+	_, err = repo.CreateRemote(&config.RemoteConfig{
+		Name: "origin",
+		URLs: []string{"ssh://git@github.com/test/example.git"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Should not fail - SSH remotes skip verification
+	err = verifyGitPushAccess(repo, "test_token")
+	if err != nil {
+		t.Errorf("verifyGitPushAccess should not fail for SSH protocol remotes: %v", err)
+	}
+}
+
 func TestResolveTagToCommit(t *testing.T) {
 	dir := t.TempDir()
 	repo, err := git.PlainInit(dir, false)

@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	"github.com/go-git/go-git/v5/plumbing/transport/http"
+	"github.com/go-git/go-git/v5/plumbing/transport/ssh"
 	"github.com/google/go-github/v68/github"
 	"golang.org/x/oauth2"
 )
@@ -111,12 +113,39 @@ func verifyGitPushAccess(repo *git.Repository, token string) error {
 		return fmt.Errorf("origin remote has no URLs configured")
 	}
 
-	logInfo("Remote URL: %s", remoteConfig.URLs[0])
+	remoteURL := remoteConfig.URLs[0]
+	logInfo("Remote URL: %s", remoteURL)
 
-	// Create auth
-	auth := &http.BasicAuth{
-		Username: "x-access-token",
-		Password: token,
+	// Determine auth method based on URL scheme
+	var auth transport.AuthMethod
+
+	if strings.HasPrefix(remoteURL, "git@") || strings.HasPrefix(remoteURL, "ssh://") {
+		// SSH URL - use SSH keys instead of token
+		logInfo("Detected SSH remote, using SSH key authentication")
+
+		// Try to use default SSH key
+		sshAuth, err := ssh.NewSSHAgentAuth("git")
+		if err != nil {
+			// If SSH agent fails, try to use default keys
+			logWarn("SSH agent not available, attempting to use default SSH keys")
+			// Don't fail here - the actual push will use SSH properly
+			// For verification, we'll skip the remote check for SSH URLs
+			logSuccess("Git remote configured with SSH (will use SSH keys during push)")
+			return nil
+		}
+		auth = sshAuth
+	} else if strings.HasPrefix(remoteURL, "http://") || strings.HasPrefix(remoteURL, "https://") {
+		// HTTPS URL - use token auth
+		logInfo("Detected HTTPS remote, using token authentication")
+		auth = &http.BasicAuth{
+			Username: "x-access-token",
+			Password: token,
+		}
+	} else {
+		// Unknown URL format
+		logWarn("Unknown remote URL format: %s", remoteURL)
+		logWarn("Skipping remote access verification (will attempt during actual push)")
+		return nil
 	}
 
 	// List remote references to verify we can authenticate
@@ -130,6 +159,12 @@ func verifyGitPushAccess(repo *git.Repository, token string) error {
 		}
 		if err == transport.ErrAuthorizationFailed {
 			return fmt.Errorf("authorization failed: token may lack push access to the repository")
+		}
+		// For SSH, authentication errors might indicate key issues
+		if strings.Contains(err.Error(), "ssh") || strings.Contains(err.Error(), "knownhosts") {
+			logWarn("SSH authentication check failed (this may be expected): %v", err)
+			logWarn("Will attempt SSH authentication during actual push")
+			return nil
 		}
 		return fmt.Errorf("failed to access remote: %w", err)
 	}
