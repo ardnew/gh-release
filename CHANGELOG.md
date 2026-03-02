@@ -7,6 +7,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Initial release
 
 - Initial release
+## [v0.4.1]
+
+### (57e0c25) doc: update README.md
 
 ## [v0.3.0]
 
