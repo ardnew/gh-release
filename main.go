@@ -50,6 +50,13 @@ func main() {
 		die("Opening repository: %v", err)
 	}
 
+	// Verify permissions and authentication before doing any work
+	// This checks GitHub API access, git remote access, and required permissions
+	// Skipped in dry-run mode since no modifications will be made
+	if err := verifyPermissions(cfg, repo); err != nil {
+		die("Permission verification failed: %v", err)
+	}
+
 	// Dry-run mode: preview changelog and exit
 	if cfg.DryRun {
 		previewChanges(cfg, repo)
