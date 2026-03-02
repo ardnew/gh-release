@@ -76,7 +76,7 @@ func (s *stringSliceFlag) Set(v string) error {
 func parseFlags() *Config {
 	cfg := &Config{
 		Platforms: DefaultPlatforms,
-		DistDir:   "dist",
+		DistDir:   ".dist",
 		BumpType:  "minor",
 		Dir:       ".",
 	}
