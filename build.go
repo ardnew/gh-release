@@ -29,8 +29,6 @@ func buildBinary(cfg *Config, p Platform, version string) (string, error) {
 
 	outputPath := filepath.Join(platformDir, binaryName)
 
-	logInfo("Building for %s/%s...", p.OS, p.Arch)
-
 	// Construct ldflags
 	ldflags := fmt.Sprintf("-X main.version=%s", version)
 	if cfg.Strip {
@@ -58,7 +56,6 @@ func buildBinary(cfg *Config, p Platform, version string) (string, error) {
 		return "", fmt.Errorf("build failed for %s/%s: %w", p.OS, p.Arch, err)
 	}
 
-	logSuccess("Built %s/%s", p.OS, p.Arch)
 	return platformDir, nil
 }
 
@@ -212,9 +209,7 @@ func createZip(archivePath, sourceDir string) error {
 
 // buildDistributions builds binaries and archives for all configured platforms.
 // It returns the list of archive paths for upload.
-func buildDistributions(cfg *Config, version string) ([]string, error) {
-	logInfo("Building distribution packages...")
-
+func buildDistributions(cfg *Config, version string, tree *TreeLogger) ([]string, error) {
 	// Clean and create dist directory
 	if err := os.RemoveAll(cfg.DistDir); err != nil {
 		return nil, fmt.Errorf("cleaning dist dir: %w", err)
@@ -225,15 +220,19 @@ func buildDistributions(cfg *Config, version string) ([]string, error) {
 
 	var archives []string
 
-	for _, p := range cfg.Platforms {
+	for i, p := range cfg.Platforms {
+		isLastPlatform := i == len(cfg.Platforms)-1
+
 		// Build binary
 		platformDir, err := buildBinary(cfg, p, version)
 		if err != nil {
+			tree.StepFail(fmt.Sprintf("%s/%s", p.OS, p.Arch), isLastPlatform)
 			return nil, err
 		}
 
 		// Copy extra files into platform directory
 		if err := copyExtraFiles(platformDir, cfg.ResolvedExtras); err != nil {
+			tree.StepFail(fmt.Sprintf("%s/%s", p.OS, p.Arch), isLastPlatform)
 			return nil, fmt.Errorf("copying extras for %s: %w", p, err)
 		}
 
@@ -241,22 +240,25 @@ func buildDistributions(cfg *Config, version string) ([]string, error) {
 		var archivePath string
 		if p.OS == "windows" {
 			archivePath = platformDir + ".zip"
-			logInfo("Creating %s...", filepath.Base(archivePath))
 			if err := createZip(archivePath, platformDir); err != nil {
+				tree.StepFail(fmt.Sprintf("%s/%s", p.OS, p.Arch), isLastPlatform)
 				return nil, fmt.Errorf("creating zip for %s: %w", p, err)
 			}
 		} else {
 			archivePath = platformDir + ".tar.gz"
-			logInfo("Creating %s...", filepath.Base(archivePath))
 			if err := createTarGz(archivePath, platformDir); err != nil {
+				tree.StepFail(fmt.Sprintf("%s/%s", p.OS, p.Arch), isLastPlatform)
 				return nil, fmt.Errorf("creating tar.gz for %s: %w", p, err)
 			}
 		}
 
-		logSuccess("Created %s", filepath.Base(archivePath))
+		// Print platform with archive as sub-step
+		tree.BeginStep(fmt.Sprintf("%s/%s", p.OS, p.Arch), isLastPlatform)
+		tree.Step(filepath.Base(archivePath), true)
+		tree.EndStep()
+
 		archives = append(archives, archivePath)
 	}
 
-	logSuccess("All distributions built")
 	return archives, nil
 }

@@ -13,7 +13,6 @@ import (
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/go-git/go-git/v5/plumbing/storer"
-	"github.com/go-git/go-git/v5/plumbing/transport/http"
 )
 
 // CommitInfo holds parsed information about a single commit.
@@ -35,16 +34,16 @@ func openRepo(dir string) (*git.Repository, error) {
 }
 
 // checkWorkspace verifies no uncommitted or untracked changes exist.
-func checkWorkspace(repo *git.Repository) error {
-	logInfo("Checking workspace status...")
-
+func checkWorkspace(repo *git.Repository, tree *TreeLogger) error {
 	wt, err := repo.Worktree()
 	if err != nil {
+		tree.StepFail("Workspace", false)
 		return fmt.Errorf("getting worktree: %w", err)
 	}
 
 	status, err := wt.Status()
 	if err != nil {
+		tree.StepFail("Workspace", false)
 		return fmt.Errorf("getting worktree status: %w", err)
 	}
 
@@ -58,16 +57,18 @@ func checkWorkspace(repo *git.Repository) error {
 			}
 		}
 		if len(uncommitted) > 0 {
+			tree.StepFail("Workspace", false)
 			return fmt.Errorf("workspace has uncommitted changes:\n  %s\nCommit or stash them first",
 				strings.Join(uncommitted, "\n  "))
 		}
 		if len(untracked) > 0 {
+			tree.StepFail("Workspace", false)
 			return fmt.Errorf("workspace has untracked files:\n  %s\nAdd or ignore them first",
 				strings.Join(untracked, "\n  "))
 		}
 	}
 
-	logSuccess("Workspace is clean")
+	tree.Step("Workspace", false)
 	return nil
 }
 
@@ -143,9 +144,6 @@ func getCommitsSince(repo *git.Repository, prevVersion string) ([]CommitInfo, er
 			return nil, fmt.Errorf("resolving %s: %w", prevVersion, err)
 		}
 		boundaryHash = h
-		logInfo("Getting commits since %s...", prevVersion)
-	} else {
-		logInfo("No previous version found, getting all commits...")
 	}
 
 	logIter, err := repo.Log(&git.LogOptions{
@@ -200,20 +198,20 @@ func parseCommit(c *object.Commit) CommitInfo {
 }
 
 // checkTagExists returns an error if tag version already exists.
-func checkTagExists(repo *git.Repository, ver string) error {
-	logInfo("Checking if tag %s already exists...", ver)
-
+func checkTagExists(repo *git.Repository, ver string, tree *TreeLogger) error {
 	_, err := repo.Tag(ver)
 	if err == nil {
+		tree.StepFail("Tag unique", true)
 		return fmt.Errorf("tag %s already exists", ver)
 	}
 
 	_, err = repo.Reference(plumbing.NewTagReferenceName(ver), true)
 	if err == nil {
+		tree.StepFail("Tag unique", true)
 		return fmt.Errorf("tag %s already exists", ver)
 	}
 
-	logSuccess("Tag %s is unique", ver)
+	tree.Step("Tag unique", true)
 	return nil
 }
 
@@ -231,10 +229,8 @@ func getCurrentBranch(repo *git.Repository) (string, error) {
 
 // commitAndTag stages CHANGELOG.md, creates a commit + annotated tag,
 // and pushes both to origin.
-func commitAndTag(repo *git.Repository, ver, branch string) error {
-	logInfo("Committing and tagging release...")
-
-	token, err := resolveToken()
+func commitAndTag(cfg *Config, repo *git.Repository, ver, branch string, tree *TreeLogger) error {
+	token, err := resolveToken(cfg.Host)
 	if err != nil {
 		return err
 	}
@@ -260,23 +256,34 @@ func commitAndTag(repo *git.Repository, ver, branch string) error {
 		Author: sig,
 	})
 	if err != nil {
+		tree.StepFail(fmt.Sprintf("Commit %s", commitHash.String()[:7]), false)
 		return fmt.Errorf("creating commit: %w", err)
 	}
-	logSuccess("Committed %s", commitHash.String()[:7])
+	tree.Step(fmt.Sprintf("Commit %s", commitHash.String()[:7]), false)
 
 	_, err = repo.CreateTag(ver, commitHash, &git.CreateTagOptions{
 		Tagger:  sig,
 		Message: "Release " + ver,
 	})
 	if err != nil {
+		tree.StepFail(fmt.Sprintf("Tag %s", ver), false)
 		return fmt.Errorf("creating tag: %w", err)
 	}
-	logSuccess("Created tag %s", ver)
+	tree.Step(fmt.Sprintf("Tag %s", ver), false)
 
-	auth := &http.BasicAuth{
-		Username: "x-access-token",
-		Password: token,
+	// Get the remote URL to determine auth method
+	remote, err := repo.Remote("origin")
+	if err != nil {
+		return fmt.Errorf("getting remote: %w", err)
 	}
+
+	remoteConfig := remote.Config()
+	if len(remoteConfig.URLs) == 0 {
+		return fmt.Errorf("origin remote has no URLs configured")
+	}
+
+	remoteURL := remoteConfig.URLs[0]
+	auth := getAuthMethod(remoteURL, token)
 
 	branchRef := plumbing.NewBranchReferenceName(branch)
 	err = repo.Push(&git.PushOptions{
@@ -287,9 +294,10 @@ func commitAndTag(repo *git.Repository, ver, branch string) error {
 		Auth: auth,
 	})
 	if err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate) {
+		tree.StepFail(fmt.Sprintf("Push %s", branch), false)
 		return fmt.Errorf("pushing branch %s: %w", branch, err)
 	}
-	logSuccess("Pushed branch %s", branch)
+	tree.Step(fmt.Sprintf("Push %s", branch), false)
 
 	tagRef := plumbing.ReferenceName("refs/tags/" + ver)
 	err = repo.Push(&git.PushOptions{
@@ -300,11 +308,11 @@ func commitAndTag(repo *git.Repository, ver, branch string) error {
 		Auth: auth,
 	})
 	if err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate) {
+		tree.StepFail(fmt.Sprintf("Push %s", ver), true)
 		return fmt.Errorf("pushing tag %s: %w", ver, err)
 	}
-	logSuccess("Pushed tag %s", ver)
+	tree.Step(fmt.Sprintf("Push %s", ver), true)
 
-	logSuccess("Committed and tagged %s", ver)
 	return nil
 }
 

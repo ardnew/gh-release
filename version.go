@@ -14,15 +14,6 @@ var version = "dev"
 // computeVersion uses svu to calculate the next semantic version.
 // It first checks for svu on PATH, then falls back to "go tool svu".
 func computeVersion(bumpType string) (string, error) {
-	logInfo("Computing next version (bump: %s)...", bumpType)
-
-	// Try to get current version first
-	current, err := runSVU("current")
-	if err != nil {
-		current = "v0.0.0"
-	}
-	logInfo("Current version: %s", current)
-
 	// Compute next version
 	next, err := runSVU(bumpType)
 	if err != nil {
@@ -34,7 +25,6 @@ func computeVersion(bumpType string) (string, error) {
 		next = "v" + next
 	}
 
-	logSuccess("Next version: %s", next)
 	return next, nil
 }
 

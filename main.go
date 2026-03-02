@@ -39,6 +39,9 @@ func main() {
 		die("Reading project metadata: %v", err)
 	}
 
+	// Resolve GitHub owner/repo from git remotes (primary) or go.mod (fallback)
+	resolveGitHubRepo(cfg)
+
 	// Resolve extra files to include in archives
 	if err := resolveExtraFiles(cfg); err != nil {
 		die("Resolving extra files: %v", err)
@@ -50,33 +53,16 @@ func main() {
 		die("Opening repository: %v", err)
 	}
 
-	// Verify permissions and authentication before doing any work
-	// This checks GitHub API access, git remote access, and required permissions
-	// Skipped in dry-run mode since no modifications will be made
-	if err := verifyPermissions(cfg, repo); err != nil {
-		die("Permission verification failed: %v", err)
-	}
-
 	// Dry-run mode: preview changelog and exit
 	if cfg.DryRun {
 		previewChanges(cfg, repo)
 		return
 	}
 
-	fmt.Println()
-	logInfo("=== %s Release ===", cfg.ProjectName)
-	fmt.Println()
-
-	// 1. Check workspace is clean
-	if err := checkWorkspace(repo); err != nil {
-		die("%v", err)
-	}
-
-	// 2. Compute next version via svu (or use explicit version)
+	// --- Compute version early (before verification) ---
 	var nextVersion string
 	if cfg.ExplicitVersion != "" {
 		nextVersion = cfg.ExplicitVersion
-		logInfo("Using explicit version: %s", nextVersion)
 	} else {
 		var err error
 		nextVersion, err = computeVersion(cfg.BumpType)
@@ -85,62 +71,77 @@ func main() {
 		}
 	}
 
-	// 3. Verify tag doesn't exist
-	if err := checkTagExists(repo, nextVersion); err != nil {
-		die("%v", err)
-	}
-
-	// 4. Interactive confirmation
+	// --- Confirmation prompt (before tree output) ---
 	if !cfg.SkipConfirm {
-		fmt.Println()
-		logWarn("Ready to release %s", nextVersion)
-		fmt.Print("Continue? (y/N): ")
+		fmt.Fprintf(os.Stderr, "\n  Release %s?\n\n", nextVersion)
+		fmt.Fprint(os.Stderr, "  Continue? (y/N): ")
 		reader := bufio.NewReader(os.Stdin)
 		answer, _ := reader.ReadString('\n')
 		answer = strings.TrimSpace(answer)
 		if !strings.EqualFold(answer, "y") {
-			logInfo("Release cancelled")
+			fmt.Fprintln(os.Stderr, "  Cancelled.")
 			return
 		}
-		fmt.Println()
+		fmt.Fprintln(os.Stderr)
 	}
 
-	// 5. Get commits since last release
+	// --- Tree output begins ---
+	tree := NewTreeLogger(os.Stderr)
+	tree.Root(nextVersion)
+
+	// Section 1: Preflight
+	tree.BeginSection("Preflight", false)
+	if err := verifyPermissions(cfg, repo, tree); err != nil {
+		die("Permission verification failed: %v", err)
+	}
+	if err := checkWorkspace(repo, tree); err != nil {
+		die("%v", err)
+	}
+	if err := checkTagExists(repo, nextVersion, tree); err != nil {
+		die("%v", err)
+	}
+	tree.EndSection()
+
+	// Section 2: Changelog
+	tree.BeginSection("Changelog", false)
 	prevVersion, err := getPreviousVersion(repo)
 	if err != nil {
-		logWarn("Could not determine previous version: %v", err)
+		tree.StepWarn(fmt.Sprintf("Previous version: %v", err), false)
 	}
 	commits, err := getCommitsSince(repo, prevVersion)
 	if err != nil {
 		die("Getting commits: %v", err)
 	}
-
-	// 6. Update CHANGELOG.md
 	changelogPath := filepath.Join(cfg.Dir, "CHANGELOG.md")
-	if err := updateChangelogFile(changelogPath, nextVersion, commits); err != nil {
+	if err := updateChangelogFile(changelogPath, nextVersion, commits, tree); err != nil {
 		die("Updating changelog: %v", err)
 	}
+	tree.EndSection()
 
-	// 7. Run tests (unless skipped)
+	// Section 3: Tests
 	if !cfg.SkipTests {
-		logInfo("Running tests...")
+		tree.BeginSection("Tests", false)
 		testCmd := exec.Command("go", "test", "./...")
 		testCmd.Dir = cfg.Dir
-		testCmd.Stdout = os.Stdout
-		testCmd.Stderr = os.Stderr
-		if err := testCmd.Run(); err != nil {
-			die("Tests failed: %v", err)
+		testOutput, testErr := testCmd.CombinedOutput()
+		if testErr != nil {
+			tree.StepFail("Failed", true)
+			die("Tests failed: %v\n%s", testErr, string(testOutput))
 		}
-		logSuccess("Tests passed")
+		tree.Step("Passed", true)
+		tree.EndSection()
 	}
 
-	// 8. Build distributions
-	archives, err := buildDistributions(cfg, nextVersion)
+	// Section 4: Build
+	tree.BeginSection("Build", false)
+	archives, err := buildDistributions(cfg, nextVersion, tree)
 	if err != nil {
 		die("Building distributions: %v", err)
 	}
+	tree.EndSection()
 
-	// 9. Resolve branch
+	// Section 5: Publish
+	tree.BeginSection("Publish", false)
 	branch := cfg.Branch
 	if branch == "" {
 		branch, err = getCurrentBranch(repo)
@@ -148,29 +149,24 @@ func main() {
 			die("Determining branch: %v", err)
 		}
 	}
-
-	// 10. Commit CHANGELOG and tag
-	if err := commitAndTag(repo, nextVersion, branch); err != nil {
+	if err := commitAndTag(cfg, repo, nextVersion, branch, tree); err != nil {
 		die("Committing and tagging: %v", err)
 	}
+	tree.EndSection()
 
-	// 11. Create GitHub release
+	// Section 6: Release
 	releaseNotes, err := extractReleaseNotes(changelogPath, nextVersion)
 	if err != nil {
-		logWarn("Could not extract release notes: %v", err)
 		releaseNotes = "Release " + nextVersion
 	}
-	if err := createGitHubRelease(cfg, nextVersion, releaseNotes, archives); err != nil {
+	tree.BeginSection("Release", true)
+	if err := createGitHubRelease(cfg, nextVersion, releaseNotes, archives, tree); err != nil {
 		die("Creating GitHub release: %v", err)
 	}
+	tree.EndSection()
 
-	// 12. Clean up dist directory
-	logInfo("Cleaning up...")
+	// Clean up dist directory (silent)
 	os.RemoveAll(cfg.DistDir)
-
-	fmt.Println()
-	logSuccess("=== Release %s completed successfully! ===", nextVersion)
-	fmt.Println()
 }
 
 // previewChanges shows what the changelog would look like without releasing.
@@ -179,7 +175,6 @@ func previewChanges(cfg *Config, repo *git.Repository) {
 	nextVersion, err := runSVU(cfg.BumpType)
 	if err != nil {
 		nextVersion = "vX.Y.Z"
-		logWarn("svu not available, using placeholder version")
 	}
 	if !strings.HasPrefix(nextVersion, "v") {
 		nextVersion = "v" + nextVersion

@@ -58,7 +58,7 @@ func TestUpdateChangelogFile_Creates(t *testing.T) {
 		{ShortHash: "aaa1111", Subject: "First commit"},
 	}
 
-	if err := updateChangelogFile(path, "v0.1.0", commits); err != nil {
+	if err := updateChangelogFile(path, "v0.1.0", commits, testTree()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -88,7 +88,7 @@ func TestUpdateChangelogFile_Inserts(t *testing.T) {
 		{ShortHash: "bbb2222", Subject: "Second release feature"},
 	}
 
-	if err := updateChangelogFile(path, "v0.2.0", commits); err != nil {
+	if err := updateChangelogFile(path, "v0.2.0", commits, testTree()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -171,16 +171,16 @@ func TestUpdateChangelogFile_MergesIntoExisting(t *testing.T) {
 	commits1 := []CommitInfo{
 		{ShortHash: "aaa1111", Subject: "First commit"},
 	}
-	if err := updateChangelogFile(path, "v0.1.0", commits1); err != nil {
+	if err := updateChangelogFile(path, "v0.1.0", commits1, testTree()); err != nil {
 		t.Fatal(err)
 	}
 
 	// Second call with the same version but a new commit.
 	commits2 := []CommitInfo{
 		{ShortHash: "aaa1111", Subject: "First commit"},  // duplicate
-		{ShortHash: "bbb2222", Subject: "Second commit"},  // new
+		{ShortHash: "bbb2222", Subject: "Second commit"}, // new
 	}
-	if err := updateChangelogFile(path, "v0.1.0", commits2); err != nil {
+	if err := updateChangelogFile(path, "v0.1.0", commits2, testTree()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -214,14 +214,14 @@ func TestUpdateChangelogFile_MergeNoNewCommits(t *testing.T) {
 	commits := []CommitInfo{
 		{ShortHash: "ccc3333", Subject: "Only commit"},
 	}
-	if err := updateChangelogFile(path, "v1.0.0", commits); err != nil {
+	if err := updateChangelogFile(path, "v1.0.0", commits, testTree()); err != nil {
 		t.Fatal(err)
 	}
 
 	original, _ := os.ReadFile(path)
 
 	// Call again with the same commits — file should be unchanged.
-	if err := updateChangelogFile(path, "v1.0.0", commits); err != nil {
+	if err := updateChangelogFile(path, "v1.0.0", commits, testTree()); err != nil {
 		t.Fatal(err)
 	}
 

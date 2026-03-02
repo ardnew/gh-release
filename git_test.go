@@ -65,7 +65,7 @@ func TestOpenRepo_NotARepo(t *testing.T) {
 func TestCheckWorkspace_Clean(t *testing.T) {
 	repo, _ := initTestRepo(t)
 
-	if err := checkWorkspace(repo); err != nil {
+	if err := checkWorkspace(repo, testTree()); err != nil {
 		t.Errorf("expected clean workspace, got: %v", err)
 	}
 }
@@ -76,7 +76,7 @@ func TestCheckWorkspace_Dirty(t *testing.T) {
 	// Modify tracked file
 	os.WriteFile(dir+"/init.txt", []byte("modified"), 0o644)
 
-	err := checkWorkspace(repo)
+	err := checkWorkspace(repo, testTree())
 	if err == nil {
 		t.Error("expected error for dirty workspace")
 	}
@@ -88,7 +88,7 @@ func TestCheckWorkspace_UntrackedFiles(t *testing.T) {
 	// Create untracked file
 	os.WriteFile(dir+"/untracked.txt", []byte("untracked"), 0o644)
 
-	err := checkWorkspace(repo)
+	err := checkWorkspace(repo, testTree())
 	if err == nil {
 		t.Error("expected error for untracked files")
 	}
@@ -111,7 +111,7 @@ func TestCheckTagExists_NotExists(t *testing.T) {
 	repo, _ := initTestRepo(t)
 
 	// Should succeed (no error) when tag doesn't exist
-	if err := checkTagExists(repo, "v99.99.99"); err != nil {
+	if err := checkTagExists(repo, "v99.99.99", testTree()); err != nil {
 		t.Errorf("expected no error for non-existent tag, got: %v", err)
 	}
 }
@@ -132,7 +132,7 @@ func TestCheckTagExists_Exists(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := checkTagExists(repo, "v1.0.0"); err == nil {
+	if err := checkTagExists(repo, "v1.0.0", testTree()); err == nil {
 		t.Error("expected error for existing tag")
 	}
 }
@@ -248,11 +248,11 @@ func TestGetCommitsSince_AfterTag(t *testing.T) {
 
 func TestParseCommit(t *testing.T) {
 	tests := []struct {
-		name      string
-		message   string
-		wantSubj  string
-		wantBody  int
-		wantHash  int // length
+		name     string
+		message  string
+		wantSubj string
+		wantBody int
+		wantHash int // length
 	}{
 		{
 			name:     "subject only",

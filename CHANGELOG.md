@@ -3,6 +3,7 @@
 All notable changes to this project will be documented in this file.
 
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
 ## [v0.2.0]
 
 ### (9f85a6a) git: support http, https, and ssh remotes
@@ -21,9 +22,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### (69c6ddc) changelog: update CHANGELOG.md
 
-
 ### (9e8b908) changelog: remove: dates, dup versions, dup headers
-
 
 ### (431d3b7) all: use hidden dir for default dist output
 

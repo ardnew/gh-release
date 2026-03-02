@@ -1,107 +1,145 @@
 package main
 
 import (
-	"context"
+	"errors"
 	"fmt"
 	"strings"
 
+	"github.com/cli/go-gh/v2/pkg/api"
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	"github.com/go-git/go-git/v5/plumbing/transport/http"
 	"github.com/go-git/go-git/v5/plumbing/transport/ssh"
-	"github.com/google/go-github/v68/github"
-	"golang.org/x/oauth2"
 )
+
+// getAuthMethod returns the appropriate authentication method based on the remote URL.
+// For SSH URLs (git@... or ssh://...), it returns SSH auth.
+// For HTTPS URLs, it returns HTTP Basic Auth with the token.
+// Returns nil for SSH URLs if SSH agent/keys should be used automatically.
+func getAuthMethod(remoteURL, token string) transport.AuthMethod {
+	if strings.HasPrefix(remoteURL, "git@") || strings.HasPrefix(remoteURL, "ssh://") {
+		// SSH URL - try SSH agent, fall back to nil (will use default SSH keys)
+		auth, err := ssh.NewSSHAgentAuth("git")
+		if err != nil {
+			// SSH agent not available, return nil to use default SSH key behavior
+			return nil
+		}
+		return auth
+	}
+
+	if strings.HasPrefix(remoteURL, "http://") || strings.HasPrefix(remoteURL, "https://") {
+		// HTTPS URL - use token auth
+		return &http.BasicAuth{
+			Username: "x-access-token",
+			Password: token,
+		}
+	}
+
+	// Unknown URL format, return nil
+	return nil
+}
+
+// isSSHRemote returns true if the remote URL is an SSH URL.
+func isSSHRemote(remoteURL string) bool {
+	return strings.HasPrefix(remoteURL, "git@") || strings.HasPrefix(remoteURL, "ssh://")
+}
 
 // verifyPermissions checks that all required permissions and authentication
 // are in place before attempting any build, commit, tag, or release operations.
 // This ensures we fail fast if there are permission issues.
-func verifyPermissions(cfg *Config, repo *git.Repository) error {
-	logInfo("Verifying permissions and authentication...")
-
-	// Skip GitHub verification in dry-run mode (changes preview)
-	if cfg.DryRun {
-		logSuccess("Skipping permission checks (dry-run mode)")
-		return nil
-	}
-
+func verifyPermissions(cfg *Config, repo *git.Repository, tree *TreeLogger) error {
 	// 1. Verify GitHub token exists
-	token, err := resolveToken()
+	token, err := resolveToken(cfg.Host)
 	if err != nil {
+		tree.StepFail("Permissions", false)
 		return fmt.Errorf("GitHub authentication failed: %w", err)
 	}
 
 	// 2. Verify GitHub owner/repo are set
 	if cfg.Owner == "" || cfg.Repo == "" {
+		tree.StepFail("Permissions", false)
 		return fmt.Errorf("cannot determine GitHub owner/repo from module path %q (expected github.com/<owner>/<repo>)", cfg.ModulePath)
 	}
 
 	// 3. Verify GitHub API access and repository permissions
 	if err := verifyGitHubPermissions(cfg, token); err != nil {
+		tree.StepFail("Permissions", false)
 		return fmt.Errorf("GitHub API verification failed: %w", err)
 	}
 
 	// 4. Verify git remote access (push permissions)
 	if err := verifyGitPushAccess(repo, token); err != nil {
+		tree.StepFail("Permissions", false)
 		return fmt.Errorf("git remote access verification failed: %w", err)
 	}
 
-	logSuccess("All permissions verified successfully")
+	tree.Step("Permissions", false)
 	return nil
 }
 
 // verifyGitHubPermissions checks that the token has the required GitHub API permissions.
 func verifyGitHubPermissions(cfg *Config, token string) error {
-	ctx := context.Background()
-	ts := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: token})
-	tc := oauth2.NewClient(ctx, ts)
-	client := github.NewClient(tc)
-
-	// Check 1: Verify we can access the repository
-	logInfo("Checking GitHub repository access...")
-	repo, resp, err := client.Repositories.Get(ctx, cfg.Owner, cfg.Repo)
+	client, err := api.NewRESTClient(api.ClientOptions{
+		Host:      cfg.Host,
+		AuthToken: token,
+	})
 	if err != nil {
-		if resp != nil && resp.StatusCode == 404 {
+		return fmt.Errorf("creating API client: %w", err)
+	}
+
+	// Check 1: Verify we can access the repository and get permissions.
+	type repoPermissions struct {
+		Push  bool `json:"push"`
+		Admin bool `json:"admin"`
+	}
+	type repoResponse struct {
+		FullName    string          `json:"full_name"`
+		Permissions repoPermissions `json:"permissions"`
+	}
+
+	var repoResp repoResponse
+	err = client.Get(fmt.Sprintf("repos/%s/%s", cfg.Owner, cfg.Repo), &repoResp)
+	if err != nil {
+		var httpErr *api.HTTPError
+		if isHTTPError(err, &httpErr) && httpErr.StatusCode == 404 {
 			return fmt.Errorf("repository %s/%s not found or token lacks access", cfg.Owner, cfg.Repo)
 		}
 		return fmt.Errorf("failed to access repository: %w", err)
 	}
-	logSuccess("Repository access: OK (%s)", repo.GetFullName())
 
-	// Check 2: Verify repository permissions - need push access
-	perms := repo.GetPermissions()
-	if !perms["push"] && !perms["admin"] {
+	// Check 2: Verify repository permissions — need push access.
+	if !repoResp.Permissions.Push && !repoResp.Permissions.Admin {
 		return fmt.Errorf("token lacks push permission for %s/%s (required for creating releases)", cfg.Owner, cfg.Repo)
 	}
-	logSuccess("Repository permissions: OK (push: %v, admin: %v)", perms["push"], perms["admin"])
 
-	// Check 3: Verify we can list releases (tests contents:write scope)
-	logInfo("Checking GitHub API release permissions...")
-	_, resp, err = client.Repositories.ListReleases(ctx, cfg.Owner, cfg.Repo, &github.ListOptions{PerPage: 1})
+	// Check 3: Verify we can list releases (tests contents:write scope).
+	resp, err := client.Request("GET",
+		fmt.Sprintf("repos/%s/%s/releases?per_page=1", cfg.Owner, cfg.Repo), nil)
 	if err != nil {
-		if resp != nil && (resp.StatusCode == 403 || resp.StatusCode == 401) {
+		var httpErr *api.HTTPError
+		if isHTTPError(err, &httpErr) && (httpErr.StatusCode == 403 || httpErr.StatusCode == 401) {
 			return fmt.Errorf("token lacks permission to access releases (needs 'repo' or 'contents:write' scope)")
 		}
 		return fmt.Errorf("failed to check release permissions: %w", err)
 	}
-	logSuccess("Release API permissions: OK")
-
-	// Check 4: Check OAuth scopes if available
-	if resp != nil && resp.Header != nil {
-		scopes := resp.Header.Get("X-OAuth-Scopes")
-		if scopes != "" {
-			logInfo("OAuth scopes: %s", scopes)
-		}
-	}
+	resp.Body.Close()
 
 	return nil
 }
 
+// isHTTPError checks if err is (or wraps) an *api.HTTPError and populates target.
+func isHTTPError(err error, target **api.HTTPError) bool {
+	var httpErr *api.HTTPError
+	if errors.As(err, &httpErr) {
+		*target = httpErr
+		return true
+	}
+	return false
+}
+
 // verifyGitPushAccess verifies that we can authenticate and access the git remote.
 func verifyGitPushAccess(repo *git.Repository, token string) error {
-	logInfo("Checking git remote access...")
-
 	// Get the remote
 	remote, err := repo.Remote("origin")
 	if err != nil {
@@ -114,73 +152,39 @@ func verifyGitPushAccess(repo *git.Repository, token string) error {
 	}
 
 	remoteURL := remoteConfig.URLs[0]
-	logInfo("Remote URL: %s", remoteURL)
 
-	// Determine auth method based on URL scheme
-	var auth transport.AuthMethod
-
-	if strings.HasPrefix(remoteURL, "git@") || strings.HasPrefix(remoteURL, "ssh://") {
-		// SSH URL - use SSH keys instead of token
-		logInfo("Detected SSH remote, using SSH key authentication")
-
-		// Try to use default SSH key
-		sshAuth, err := ssh.NewSSHAgentAuth("git")
-		if err != nil {
-			// If SSH agent fails, try to use default keys
-			logWarn("SSH agent not available, attempting to use default SSH keys")
-			// Don't fail here - the actual push will use SSH properly
-			// For verification, we'll skip the remote check for SSH URLs
-			logSuccess("Git remote configured with SSH (will use SSH keys during push)")
-			return nil
-		}
-		auth = sshAuth
-	} else if strings.HasPrefix(remoteURL, "http://") || strings.HasPrefix(remoteURL, "https://") {
-		// HTTPS URL - use token auth
-		logInfo("Detected HTTPS remote, using token authentication")
-		auth = &http.BasicAuth{
-			Username: "x-access-token",
-			Password: token,
-		}
-	} else {
-		// Unknown URL format
-		logWarn("Unknown remote URL format: %s", remoteURL)
-		logWarn("Skipping remote access verification (will attempt during actual push)")
+	// For SSH remotes, skip verification - they use SSH keys
+	if isSSHRemote(remoteURL) {
 		return nil
 	}
 
-	// List remote references to verify we can authenticate
-	// This is a lightweight operation that tests authentication without making changes
-	refs, err := remote.List(&git.ListOptions{
-		Auth: auth,
-	})
-	if err != nil {
-		if err == transport.ErrAuthenticationRequired {
-			return fmt.Errorf("authentication failed: token may be invalid or expired")
+	// For HTTPS remotes, verify token access
+	if strings.HasPrefix(remoteURL, "http://") || strings.HasPrefix(remoteURL, "https://") {
+		auth := getAuthMethod(remoteURL, token)
+
+		// List remote references to verify we can authenticate
+		refs, err := remote.List(&git.ListOptions{
+			Auth: auth,
+		})
+		if err != nil {
+			if err == transport.ErrAuthenticationRequired {
+				return fmt.Errorf("authentication failed: token may be invalid or expired")
+			}
+			if err == transport.ErrAuthorizationFailed {
+				return fmt.Errorf("authorization failed: token may lack push access to the repository")
+			}
+			return fmt.Errorf("failed to access remote: %w", err)
 		}
-		if err == transport.ErrAuthorizationFailed {
-			return fmt.Errorf("authorization failed: token may lack push access to the repository")
+
+		// Verify we can see references (indicates successful authentication)
+		if len(refs) == 0 {
+			return fmt.Errorf("no references found on remote (empty repository?)")
 		}
-		// For SSH, authentication errors might indicate key issues
-		if strings.Contains(err.Error(), "ssh") || strings.Contains(err.Error(), "knownhosts") {
-			logWarn("SSH authentication check failed (this may be expected): %v", err)
-			logWarn("Will attempt SSH authentication during actual push")
-			return nil
-		}
-		return fmt.Errorf("failed to access remote: %w", err)
+
+		return nil
 	}
 
-	// Verify we can see references (indicates successful authentication)
-	if len(refs) == 0 {
-		logWarn("No references found on remote (empty repository?)")
-	} else {
-		logSuccess("Git remote access: OK (%d refs found)", len(refs))
-	}
-
-	// Check if the remote is configured for fetch/push
-	if len(remoteConfig.Fetch) == 0 {
-		logWarn("Remote 'origin' has no fetch refspecs configured")
-	}
-
+	// Unknown URL format — allow but warn via error
 	return nil
 }
 

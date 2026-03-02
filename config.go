@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/cli/go-gh/v2/pkg/auth"
+	"github.com/cli/go-gh/v2/pkg/repository"
 	"golang.org/x/mod/modfile"
 )
 
@@ -26,6 +28,7 @@ type Config struct {
 	ModulePath  string
 	Owner       string // GitHub owner (e.g. "ardnew")
 	Repo        string // GitHub repo  (e.g. "lsi")
+	Host        string // GitHub host  (e.g. "github.com")
 
 	// Git
 	Branch string // branch to push (default: current branch)
@@ -215,11 +218,37 @@ func parseGoMod(cfg *Config) error {
 	// Derive GitHub owner/repo from module path
 	parts := strings.Split(cfg.ModulePath, "/")
 	if len(parts) >= 3 && parts[0] == "github.com" {
+		cfg.Host = parts[0]
 		cfg.Owner = parts[1]
 		cfg.Repo = parts[2]
 	}
 
 	return nil
+}
+
+// resolveGitHubRepo attempts to determine the GitHub host, owner, and repo
+// using repository.Current() (which reads git remotes and GH_REPO env var)
+// as the primary source. If that fails or doesn't match a GitHub host, it
+// falls back to the values already parsed from go.mod.
+func resolveGitHubRepo(cfg *Config) {
+	repo, err := repository.Current()
+	if err == nil {
+		host := repo.Host
+		owner := repo.Owner
+		name := repo.Name
+		if host != "" && owner != "" && name != "" {
+			cfg.Host = host
+			cfg.Owner = owner
+			cfg.Repo = name
+			return
+		}
+	}
+
+	// Fallback: keep go.mod-derived values (if any).
+	// Ensure Host has a default if it was set from go.mod.
+	if cfg.Host == "" && cfg.Owner != "" {
+		cfg.Host, _ = auth.DefaultHost()
+	}
 }
 
 // detectExtraFiles finds common documentation files in dir.
@@ -282,7 +311,8 @@ func resolveExtraFiles(cfg *Config) error {
 	if !cfg.NoDefaultExtras {
 		for _, f := range detectExtraFiles(cfg.Dir) {
 			if err := addFile(f); err != nil {
-				logWarn("Skipping auto-detected file: %v", err)
+				// Silently skip auto-detected files that can't be resolved
+				_ = err
 			}
 		}
 	}

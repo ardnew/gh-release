@@ -49,17 +49,15 @@ func formatChangelog(version string, commits []CommitInfo) string {
 
 // updateChangelogFile writes the new version's changelog section into
 // CHANGELOG.md, inserting it before any existing version entries.
-func updateChangelogFile(filePath, version string, commits []CommitInfo) error {
-	logInfo("Updating CHANGELOG.md...")
-
+func updateChangelogFile(filePath, version string, commits []CommitInfo, tree *TreeLogger) error {
 	// Read or create CHANGELOG.md
 	var content string
 	data, err := os.ReadFile(filePath)
 	if err != nil {
 		if !os.IsNotExist(err) {
+			tree.StepFail("Updated", true)
 			return fmt.Errorf("reading %s: %w", filePath, err)
 		}
-		logInfo("Creating CHANGELOG.md...")
 		content = changelogHeader
 	} else {
 		content = string(data)
@@ -108,7 +106,7 @@ func updateChangelogFile(filePath, version string, commits []CommitInfo) error {
 		}
 
 		if len(newCommits) == 0 {
-			logSuccess("CHANGELOG.md already up-to-date for %s", version)
+			tree.Step("Updated", true)
 			return nil
 		}
 
@@ -144,10 +142,11 @@ func updateChangelogFile(filePath, version string, commits []CommitInfo) error {
 	}
 
 	if err := os.WriteFile(filePath, []byte(result), 0o644); err != nil {
+		tree.StepFail("Updated", true)
 		return fmt.Errorf("writing %s: %w", filePath, err)
 	}
 
-	logSuccess("CHANGELOG.md updated")
+	tree.Step("Updated", true)
 	return nil
 }
 
@@ -155,9 +154,9 @@ func updateChangelogFile(filePath, version string, commits []CommitInfo) error {
 // writing to disk (dry-run mode).
 func showChangelogPreview(version string, commits []CommitInfo) {
 	fmt.Println()
-	logInfo("=== CHANGELOG.md Preview ===")
+	fmt.Println("=== CHANGELOG.md Preview ===")
 	fmt.Println()
-	logInfo("This would be inserted into CHANGELOG.md:")
+	fmt.Println("This would be inserted into CHANGELOG.md:")
 	fmt.Println()
 	fmt.Print(formatChangelog(version, commits))
 }
