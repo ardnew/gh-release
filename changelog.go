@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"time"
 )
 
 // changelogHeader is prepended when creating a new CHANGELOG.md.
@@ -17,10 +16,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 `
 
 // formatChangelog formats commits into a changelog section for the given version.
-func formatChangelog(version string, commits []CommitInfo) string {
+// formatCommitEntries formats commit entries as changelog bullet sections
+// (without the version header line).
+func formatCommitEntries(commits []CommitInfo) string {
 	var sb strings.Builder
-
-	sb.WriteString(fmt.Sprintf("## [%s] - %s\n\n", version, time.Now().Format("2006-01-02")))
 
 	if len(commits) == 0 {
 		sb.WriteString("### Initial release\n\n- Initial release\n\n")
@@ -28,19 +27,24 @@ func formatChangelog(version string, commits []CommitInfo) string {
 	}
 
 	for _, c := range commits {
-		sb.WriteString(fmt.Sprintf("### (%s) %s\n\n", c.ShortHash, c.Subject))
+		sb.WriteString(fmt.Sprintf("### (%s) %s\n", c.ShortHash, c.Subject))
 
 		if len(c.BodyLines) > 0 {
+			sb.WriteString("\n")
 			for _, line := range c.BodyLines {
 				sb.WriteString(fmt.Sprintf("- %s\n", line))
 			}
-		} else {
-			sb.WriteString(fmt.Sprintf("- %s\n", c.Subject))
 		}
 		sb.WriteString("\n")
 	}
 
 	return sb.String()
+}
+
+// formatChangelog formats a full changelog section (header + entries) for a
+// new version.
+func formatChangelog(version string, commits []CommitInfo) string {
+	return fmt.Sprintf("## [%s]\n\n", version) + formatCommitEntries(commits)
 }
 
 // updateChangelogFile writes the new version's changelog section into
@@ -61,27 +65,82 @@ func updateChangelogFile(filePath, version string, commits []CommitInfo) error {
 		content = string(data)
 	}
 
-	newEntry := formatChangelog(version, commits)
-
-	// Find insertion point: before the first existing "## [" line
 	lines := strings.Split(content, "\n")
-	insertIdx := -1
+	versionMarker := fmt.Sprintf("## [%s]", version)
+
+	// Check if this version already has a section.
+	existingStart := -1
+	existingEnd := -1
 	for i, line := range lines {
-		if strings.HasPrefix(line, "## [") {
-			insertIdx = i
+		if strings.HasPrefix(line, versionMarker) {
+			existingStart = i
+			continue
+		}
+		if existingStart >= 0 && strings.HasPrefix(line, "## [") {
+			existingEnd = i
 			break
 		}
 	}
 
 	var result string
-	if insertIdx >= 0 {
-		// Insert new entry before existing versions
-		header := strings.Join(lines[:insertIdx], "\n")
-		rest := strings.Join(lines[insertIdx:], "\n")
-		result = header + newEntry + rest
+	if existingStart >= 0 {
+		// Merge new commits into the existing version section.
+		if existingEnd < 0 {
+			existingEnd = len(lines)
+		}
+
+		// Collect hashes already present so we don't duplicate entries.
+		existingHashes := make(map[string]bool)
+		for _, line := range lines[existingStart:existingEnd] {
+			if strings.HasPrefix(line, "### (") {
+				if end := strings.Index(line[5:], ")"); end >= 0 {
+					existingHashes[line[5:5+end]] = true
+				}
+			}
+		}
+
+		// Build new entries for commits not yet present.
+		var newCommits []CommitInfo
+		for _, c := range commits {
+			if !existingHashes[c.ShortHash] {
+				newCommits = append(newCommits, c)
+			}
+		}
+
+		if len(newCommits) == 0 {
+			logSuccess("CHANGELOG.md already up-to-date for %s", version)
+			return nil
+		}
+
+		// Insert new commit entries right after the version header line.
+		newEntries := formatCommitEntries(newCommits)
+		before := strings.Join(lines[:existingStart+1], "\n")
+		rest := strings.Join(lines[existingStart+1:], "\n")
+
+		// Ensure a blank line between header and new entries.
+		if !strings.HasSuffix(before, "\n") {
+			before += "\n"
+		}
+		result = before + "\n" + newEntries + rest
 	} else {
-		// No existing versions — append after header
-		result = content + newEntry
+		// No existing section for this version — insert a new one.
+		newEntry := formatChangelog(version, commits)
+
+		insertIdx := -1
+		for i, line := range lines {
+			if strings.HasPrefix(line, "## [") {
+				insertIdx = i
+				break
+			}
+		}
+
+		if insertIdx >= 0 {
+			header := strings.Join(lines[:insertIdx], "\n")
+			rest := strings.Join(lines[insertIdx:], "\n")
+			result = header + newEntry + rest
+		} else {
+			result = content + newEntry
+		}
 	}
 
 	if err := os.WriteFile(filePath, []byte(result), 0o644); err != nil {

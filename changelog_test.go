@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestFormatChangelog_WithCommits(t *testing.T) {
@@ -16,9 +15,11 @@ func TestFormatChangelog_WithCommits(t *testing.T) {
 
 	result := formatChangelog("v1.2.0", commits)
 
-	today := time.Now().Format("2006-01-02")
-	if !strings.Contains(result, "## [v1.2.0] - "+today) {
-		t.Error("missing version header with today's date")
+	if !strings.Contains(result, "## [v1.2.0]") {
+		t.Error("missing version header")
+	}
+	if strings.Contains(result, "## [v1.2.0] -") {
+		t.Error("version header should not contain datestamp")
 	}
 	if !strings.Contains(result, "### (abc1234) Add feature X") {
 		t.Error("missing first commit header")
@@ -32,9 +33,9 @@ func TestFormatChangelog_WithCommits(t *testing.T) {
 	if !strings.Contains(result, "### (def5678) Fix bug Y") {
 		t.Error("missing second commit header")
 	}
-	// Second commit has no body lines, so subject is used as bullet
-	if !strings.Contains(result, "- Fix bug Y") {
-		t.Error("expected subject as bullet for commit without body")
+	// Second commit has no body lines — no bullet should be emitted
+	if strings.Count(result, "Fix bug Y") != 1 {
+		t.Error("subject without body should appear only once (in the header)")
 	}
 }
 
@@ -80,7 +81,7 @@ func TestUpdateChangelogFile_Inserts(t *testing.T) {
 	path := filepath.Join(dir, "CHANGELOG.md")
 
 	// Create initial changelog with v0.1.0
-	initial := changelogHeader + "## [v0.1.0] - 2025-01-01\n\n- Initial release\n"
+	initial := changelogHeader + "## [v0.1.0]\n\n- Initial release\n"
 	os.WriteFile(path, []byte(initial), 0o644)
 
 	commits := []CommitInfo{
@@ -111,13 +112,13 @@ func TestExtractReleaseNotes_Found(t *testing.T) {
 
 	content := `# Changelog
 
-## [v0.2.0] - 2025-06-01
+## [v0.2.0]
 
 ### (abc1234) New feature
 
 - feature detail
 
-## [v0.1.0] - 2025-01-01
+## [v0.1.0]
 
 ### Initial release
 
@@ -159,5 +160,80 @@ func TestExtractReleaseNotes_MissingFile(t *testing.T) {
 	}
 	if notes != "Release v1.0.0" {
 		t.Errorf("expected fallback notes for missing file, got %q", notes)
+	}
+}
+
+func TestUpdateChangelogFile_MergesIntoExisting(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "CHANGELOG.md")
+
+	// First release with one commit.
+	commits1 := []CommitInfo{
+		{ShortHash: "aaa1111", Subject: "First commit"},
+	}
+	if err := updateChangelogFile(path, "v0.1.0", commits1); err != nil {
+		t.Fatal(err)
+	}
+
+	// Second call with the same version but a new commit.
+	commits2 := []CommitInfo{
+		{ShortHash: "aaa1111", Subject: "First commit"},  // duplicate
+		{ShortHash: "bbb2222", Subject: "Second commit"},  // new
+	}
+	if err := updateChangelogFile(path, "v0.1.0", commits2); err != nil {
+		t.Fatal(err)
+	}
+
+	data, _ := os.ReadFile(path)
+	content := string(data)
+
+	// Should have exactly one version header.
+	count := strings.Count(content, "## [v0.1.0]")
+	if count != 1 {
+		t.Errorf("expected 1 version header, got %d\n%s", count, content)
+	}
+
+	// Both commits should be present.
+	if !strings.Contains(content, "### (aaa1111)") {
+		t.Error("missing first commit entry")
+	}
+	if !strings.Contains(content, "### (bbb2222)") {
+		t.Error("missing second commit entry (merge failed)")
+	}
+
+	// Duplicate should not appear twice.
+	if strings.Count(content, "### (aaa1111)") != 1 {
+		t.Error("first commit entry should appear exactly once")
+	}
+}
+
+func TestUpdateChangelogFile_MergeNoNewCommits(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "CHANGELOG.md")
+
+	commits := []CommitInfo{
+		{ShortHash: "ccc3333", Subject: "Only commit"},
+	}
+	if err := updateChangelogFile(path, "v1.0.0", commits); err != nil {
+		t.Fatal(err)
+	}
+
+	original, _ := os.ReadFile(path)
+
+	// Call again with the same commits — file should be unchanged.
+	if err := updateChangelogFile(path, "v1.0.0", commits); err != nil {
+		t.Fatal(err)
+	}
+
+	after, _ := os.ReadFile(path)
+	if string(original) != string(after) {
+		t.Error("file should not change when no new commits are added")
+	}
+}
+
+func TestFormatChangelog_NoDatestamp(t *testing.T) {
+	result := formatChangelog("v2.0.0", nil)
+	if strings.Contains(result, " - ") {
+		t.Errorf("version header should not contain datestamp: %q", result)
 	}
 }
