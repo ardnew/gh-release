@@ -6,6 +6,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [v0.1.0]
 
+### (9e8b908) changelog: remove: dates, dup versions, dup headers
+
+
 ### (431d3b7) all: use hidden dir for default dist output
 
 ### (3123103) all: ignore built dist output
