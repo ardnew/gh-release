@@ -6,6 +6,11 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [v0.1.0]
 
+### (f06269f) config: change default for dist dir flag
+
+### (69c6ddc) changelog: update CHANGELOG.md
+
+
 ### (9e8b908) changelog: remove: dates, dup versions, dup headers
 
 
