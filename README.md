@@ -43,11 +43,15 @@ gh-release [flags] [bump]
   ```sh
   go get -tool github.com/caarlos0/svu/v2/cmd/svu@latest
   ```
-- **`GITHUB_TOKEN`** (or `GH_TOKEN`) environment variable with `repo` scope for
-  creating releases and pushing tags.
+- **GitHub authentication** — `gh-release` uses the
+  [go-gh](https://github.com/cli/go-gh) auth chain. Any of the following will
+  work (checked in order):
+  1. `GH_TOKEN` environment variable
+  2. `GITHUB_TOKEN` environment variable
+  3. `gh auth login` session (config file / secure storage)
 
-> **Note:** `gh-release` uses [go-git](https://github.com/go-git/go-git) and the
-> [GitHub API client](https://github.com/google/go-github) directly — the `git`
+> **Note:** `gh-release` uses [go-git](https://github.com/go-git/go-git) and
+> GitHub's [go-gh](https://github.com/cli/go-gh) library directly — the `git`
 > and `gh` CLI tools are **not** required.
 
 ## Quick Start
@@ -63,10 +67,11 @@ go tool gh-release              # defaults to minor
 ## Usage
 
 ```
-Usage: gh-release [flags] [major|minor|patch|prerelease|changes]
+Usage: gh-release [flags] [major|minor|patch|prerelease|version <version-number>|changes]
 
 Positional argument:
   major|minor|patch|prerelease   Version bump type (default: minor)
+  version <version-number>       Use explicit version number (e.g., version 1.2.3)
   changes                        Dry-run: preview changelog without releasing
 
 Flags:
@@ -75,13 +80,15 @@ Flags:
   -dir string
         project directory (default: current directory)
   -dist string
-        output directory for distribution archives (default "dist")
+        output directory for distribution archives (default ".dist")
   -include value
         extra file or glob to include in archives (repeatable)
   -ldflags string
         additional ldflags for go build
   -no-extras
         skip auto-detecting README/LICENSE/CHANGELOG
+  -no-strip
+        disable stripping debug symbols (keep -s -w out of ldflags)
   -platforms string
         comma-separated GOOS/GOARCH list (default: all 9 standard targets)
   -project string
@@ -110,15 +117,44 @@ go tool gh-release minor
 ```
 
 This will:
-1. Verify the workspace is clean (no uncommitted/untracked files)
-2. Compute the next minor version via `svu`
-3. Prompt for confirmation
+1. Compute the next minor version via `svu`
+2. Prompt for confirmation
+3. **Preflight** — verify GitHub permissions, clean workspace, and unique tag
 4. Generate a CHANGELOG.md entry from commits since the last tag
 5. Run `go test ./...`
 6. Cross-compile for 9 platforms (Linux, macOS, Windows, FreeBSD, OpenBSD)
 7. Create `.tar.gz` / `.zip` archives with the binary + documentation files
 8. Commit CHANGELOG.md, create an annotated git tag, and push
 9. Create a GitHub release with all archives attached
+
+Progress is displayed as a structured tree:
+
+```
+v0.2.0
+├─ Preflight
+│  ├─ Permissions ✓
+│  ├─ Workspace ✓
+│  └─ Tag unique ✓
+├─ Changelog
+│  └─ Updated ✓
+├─ Tests
+│  └─ Passed ✓
+├─ Build
+│  ├─ linux/amd64 ✓
+│  │  └─ gh-release-v0.2.0-linux-amd64.tar.gz ✓
+│  └─ darwin/arm64 ✓
+│     └─ gh-release-v0.2.0-darwin-arm64.tar.gz ✓
+├─ Publish
+│  ├─ Commit abc1234 ✓
+│  ├─ Tag v0.2.0 ✓
+│  ├─ Push main ✓
+│  └─ Push v0.2.0 ✓
+└─ Release
+   ├─ Created ✓
+   ├─ gh-release-v0.2.0-linux-amd64.tar.gz ✓
+   ├─ gh-release-v0.2.0-darwin-arm64.tar.gz ✓
+   └─ https://github.com/ardnew/gh-release/releases/tag/v0.2.0
+```
 
 ### Include extra files in release archives
 
@@ -173,7 +209,10 @@ go tool gh-release -dir /path/to/project patch
 
 `gh-release` reads your `go.mod` to auto-detect:
 - **Project name** — last element of the module path
-- **GitHub owner/repo** — from `github.com/<owner>/<repo>` in the module path
+- **GitHub owner/repo** — first tries git remote detection via
+  [go-gh](https://github.com/cli/go-gh) (reads `origin` remote and `GH_REPO`
+  env var), then falls back to parsing `github.com/<owner>/<repo>` from the
+  module path
 
 The version is computed by `svu` based on git tags and the requested bump type.
 
@@ -190,18 +229,21 @@ flowchart TD
     Mode -->|Yes| Preview[Preview Changelog]
     Preview --> Done([Exit])
 
-    Mode -->|No| Clean{Workspace Clean?}
-    Clean -->|No| Err1([Error])
-    Clean -->|Yes| Version[Compute Next Version<br/>via svu]
-
-    Version --> TagCheck{Tag Unique?}
-    TagCheck -->|No| Err2([Error])
-    TagCheck -->|Yes| Confirm{User Confirms?}
+    Mode -->|No| Version[Compute Next Version<br/>via svu]
+    Version --> Confirm{User Confirms?}
     Confirm -->|No| Cancel([Cancelled])
 
-    Confirm -->|Yes| Changelog[Update CHANGELOG.md]
+    Confirm -->|Yes| Preflight[Preflight Checks]
+    Preflight --> Perms{Permissions OK?}
+    Perms -->|No| Err1([Error])
+    Perms -->|Yes| Clean{Workspace Clean?}
+    Clean -->|No| Err2([Error])
+    Clean -->|Yes| TagCheck{Tag Unique?}
+    TagCheck -->|No| Err3([Error])
+
+    TagCheck -->|Yes| Changelog[Update CHANGELOG.md]
     Changelog --> Tests{Tests Pass?}
-    Tests -->|No| Err3([Error])
+    Tests -->|No| Err4([Error])
     Tests -->|Yes| Build[Build & Archive<br/>All Platforms]
 
     Build --> Push[Commit + Tag + Push]
@@ -225,24 +267,58 @@ flowchart LR
 ```mermaid
 flowchart LR
     GoMod[go.mod] --> Name[Project Name]
-    GoMod --> Owner[GitHub Owner/Repo]
+    Remote[git remote / GH_REPO] --> Owner1[GitHub Owner/Repo]
+    GoMod --> Owner2[GitHub Owner/Repo<br/>fallback]
     Dir[Project Dir] --> Extras[README*, LICENSE*,<br/>CHANGELOG*]
     SVU[svu] --> Ver[Next Version]
 ```
 
 ## Authentication
 
-Set one of these environment variables with a
-[personal access token](https://github.com/settings/tokens) that has `repo` scope:
+`gh-release` uses GitHub's [go-gh](https://github.com/cli/go-gh) library to
+resolve authentication. Credentials are checked in the following order:
+
+1. **`GH_TOKEN`** environment variable
+2. **`GITHUB_TOKEN`** environment variable
+3. **`gh` CLI config** — if you've run `gh auth login`, the stored token is
+   used automatically (including secure storage / keyring)
+
+The simplest setup for CI is an environment variable:
 
 ```sh
-export GITHUB_TOKEN=ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
-# or
 export GH_TOKEN=ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 ```
 
+For local development, `gh auth login` is recommended — no environment
+variables needed.
+
+The token needs `repo` scope (classic PAT) or `contents:write` permission
+(fine-grained PAT) for creating releases, pushing tags, and uploading assets.
+
 `gh-release` uses the token for both pushing git tags (via HTTPS) and creating
 GitHub releases via the API.
+
+### SSH remotes
+
+If your `origin` remote uses an SSH URL (`git@github.com:...`), git push
+operations authenticate via your SSH agent or default keys (`~/.ssh/id_rsa`,
+etc.) — the token is only used for the GitHub API.
+
+A **GitHub token is still required** even with SSH remotes, because the release
+API (creating releases, uploading assets, verifying permissions) always uses
+token auth.
+
+If you use an SSH agent, ensure `SSH_AUTH_SOCK` is set in your environment.
+Without it, `gh-release` falls back to default SSH key files, which may not
+work in CI or containers where keys aren't pre-installed.
+
+```sh
+# Typical CI setup with SSH remote:
+export GH_TOKEN=ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+eval "$(ssh-agent -s)"
+ssh-add ~/.ssh/my_deploy_key
+go tool gh-release minor
+```
 
 ## Credits
 
