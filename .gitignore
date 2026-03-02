@@ -9,6 +9,7 @@
 *.dylib
 
 .dist/
+/gh-release
 
 # Test binary, built with `go test -c`
 *.test
