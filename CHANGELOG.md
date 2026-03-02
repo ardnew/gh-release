@@ -2,14 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
-This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).## [v0.4.0]
+This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-### Initial release
-
-- Initial release
 ## [v0.4.1]
 
 ### (57e0c25) doc: update README.md
+
+## [v0.4.0]
 
 ## [v0.3.0]
 

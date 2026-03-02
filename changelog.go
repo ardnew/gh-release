@@ -115,11 +115,10 @@ func updateChangelogFile(filePath, version string, commits []CommitInfo, tree *T
 		before := strings.Join(lines[:existingStart+1], "\n")
 		rest := strings.Join(lines[existingStart+1:], "\n")
 
-		// Ensure a blank line between header and new entries.
-		if !strings.HasSuffix(before, "\n") {
-			before += "\n"
-		}
-		result = before + "\n" + newEntries + rest
+		// Normalize spacing: blank line after version header, then new
+		// entries, then any existing entries from rest.
+		result = strings.TrimRight(before, "\n") + "\n\n" +
+			newEntries + strings.TrimLeft(rest, "\n")
 	} else {
 		// No existing section for this version — insert a new one.
 		newEntry := formatChangelog(version, commits)
@@ -135,11 +134,16 @@ func updateChangelogFile(filePath, version string, commits []CommitInfo, tree *T
 		if insertIdx >= 0 {
 			header := strings.Join(lines[:insertIdx], "\n")
 			rest := strings.Join(lines[insertIdx:], "\n")
-			result = header + newEntry + rest
+			// Ensure blank line between preamble and new version entry.
+			result = strings.TrimRight(header, "\n") + "\n\n" + newEntry + rest
 		} else {
-			result = content + newEntry
+			// Ensure blank line between content and new version entry.
+			result = strings.TrimRight(content, "\n") + "\n\n" + newEntry
 		}
 	}
+
+	// Normalize trailing whitespace: file ends with exactly one newline.
+	result = strings.TrimRight(result, "\n") + "\n"
 
 	if err := os.WriteFile(filePath, []byte(result), 0o644); err != nil {
 		tree.StepFail("Updated", true)

@@ -237,3 +237,61 @@ func TestFormatChangelog_NoDatestamp(t *testing.T) {
 		t.Errorf("version header should not contain datestamp: %q", result)
 	}
 }
+
+func TestUpdateChangelogFile_BlankLineSeparators(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "CHANGELOG.md")
+
+	// First release — creates the file from scratch.
+	commits1 := []CommitInfo{
+		{ShortHash: "aaa1111", Subject: "Initial feature"},
+	}
+	if err := updateChangelogFile(path, "v0.1.0", commits1, testTree()); err != nil {
+		t.Fatal(err)
+	}
+
+	data, _ := os.ReadFile(path)
+	content := string(data)
+
+	// Preamble must be separated from the version header by a blank line.
+	if strings.Contains(content, "versioning).\n## [") ||
+		strings.Contains(content, "versioning).## [") {
+		t.Errorf("missing blank line between preamble and first version:\n%s", content)
+	}
+
+	// Second release — inserts before the existing version.
+	commits2 := []CommitInfo{
+		{ShortHash: "bbb2222", Subject: "New feature"},
+	}
+	if err := updateChangelogFile(path, "v0.2.0", commits2, testTree()); err != nil {
+		t.Fatal(err)
+	}
+
+	data, _ = os.ReadFile(path)
+	content = string(data)
+
+	// Preamble must still be separated by a blank line.
+	if strings.Contains(content, "versioning).\n## [") ||
+		strings.Contains(content, "versioning).## [") {
+		t.Errorf("missing blank line between preamble and version after insert:\n%s", content)
+	}
+
+	// Each version section must be separated by a blank line.
+	if strings.Contains(content, "\n## [v0.2.0]\n## [") ||
+		strings.Contains(content, "\n## [v0.1.0]\n## [") {
+		t.Errorf("missing blank line between version sections:\n%s", content)
+	}
+
+	// Version ordering: v0.2.0 before v0.1.0.
+	idx02 := strings.Index(content, "## [v0.2.0]")
+	idx01 := strings.Index(content, "## [v0.1.0]")
+	if idx02 < 0 || idx01 < 0 || idx02 > idx01 {
+		t.Errorf("v0.2.0 should appear before v0.1.0:\n%s", content)
+	}
+
+	// File must end with exactly one newline.
+	if !strings.HasSuffix(content, "\n") || strings.HasSuffix(content, "\n\n") {
+		t.Errorf("file should end with exactly one newline, got trailing: %q",
+			content[len(content)-5:])
+	}
+}
