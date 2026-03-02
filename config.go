@@ -37,10 +37,11 @@ type Config struct {
 	DistDir   string
 
 	// Release
-	BumpType    string // major | minor | patch | prerelease
-	DryRun      bool   // "changes" mode — preview changelog only
-	SkipConfirm bool
-	SkipTests   bool
+	BumpType        string // major | minor | patch | prerelease
+	ExplicitVersion string // explicit version number (when using "version" command)
+	DryRun          bool   // "changes" mode — preview changelog only
+	SkipConfirm     bool
+	SkipTests       bool
 
 	// Extra files to include in archives
 	ExtraFiles      []string // explicitly requested via -include
@@ -102,10 +103,11 @@ func parseFlags() *Config {
 	flag.BoolVar(&showVersion, "version", false, "print gh-release version and exit")
 
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "Usage: gh-release [flags] [major|minor|patch|prerelease|changes]\n\n")
+		fmt.Fprintf(os.Stderr, "Usage: gh-release [flags] [major|minor|patch|prerelease|version <version-number>|changes]\n\n")
 		fmt.Fprintf(os.Stderr, "Automates semantic-versioned releases for Go projects.\n\n")
 		fmt.Fprintf(os.Stderr, "Positional argument:\n")
 		fmt.Fprintf(os.Stderr, "  major|minor|patch|prerelease   Version bump type (default: minor)\n")
+		fmt.Fprintf(os.Stderr, "  version <version-number>       Use explicit version number (e.g., version 1.2.3)\n")
 		fmt.Fprintf(os.Stderr, "  changes                        Dry-run: preview changelog without releasing\n\n")
 		fmt.Fprintf(os.Stderr, "Flags:\n")
 		flag.PrintDefaults()
@@ -134,17 +136,33 @@ func parseFlags() *Config {
 			if flag.NArg() > 1 {
 				cfg.BumpType = flag.Arg(1)
 			}
+		} else if arg == "version" {
+			// "version" requires a version number as the next argument
+			if flag.NArg() < 2 {
+				die("'version' command requires a version number argument (e.g., 'version 1.2.3')")
+			}
+			cfg.ExplicitVersion = flag.Arg(1)
+			// Validate version format (basic check for non-empty)
+			if cfg.ExplicitVersion == "" {
+				die("Version number cannot be empty")
+			}
+			// Ensure version starts with 'v' prefix
+			if !strings.HasPrefix(cfg.ExplicitVersion, "v") {
+				cfg.ExplicitVersion = "v" + cfg.ExplicitVersion
+			}
 		} else {
 			cfg.BumpType = arg
 		}
 	}
 
-	// Validate bump type
-	switch cfg.BumpType {
-	case "major", "minor", "patch", "prerelease":
-		// ok
-	default:
-		die("Invalid bump type: %s. Must be one of: major, minor, patch, prerelease", cfg.BumpType)
+	// Validate bump type (only if not using explicit version)
+	if cfg.ExplicitVersion == "" {
+		switch cfg.BumpType {
+		case "major", "minor", "patch", "prerelease":
+			// ok
+		default:
+			die("Invalid bump type: %s. Must be one of: major, minor, patch, prerelease", cfg.BumpType)
+		}
 	}
 
 	// Parse -platforms override

@@ -10,7 +10,7 @@
 //
 // Then invoke with:
 //
-//	go tool gh-release [flags] [major|minor|patch|prerelease|changes]
+//	go tool gh-release [flags] [major|minor|patch|prerelease|version <version-number>|changes]
 package main
 
 import (
@@ -65,10 +65,17 @@ func main() {
 		die("%v", err)
 	}
 
-	// 2. Compute next version via svu
-	nextVersion, err := computeVersion(cfg.BumpType)
-	if err != nil {
-		die("%v", err)
+	// 2. Compute next version via svu (or use explicit version)
+	var nextVersion string
+	if cfg.ExplicitVersion != "" {
+		nextVersion = cfg.ExplicitVersion
+		logInfo("Using explicit version: %s", nextVersion)
+	} else {
+		var err error
+		nextVersion, err = computeVersion(cfg.BumpType)
+		if err != nil {
+			die("%v", err)
+		}
 	}
 
 	// 3. Verify tag doesn't exist
