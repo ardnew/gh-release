@@ -3,6 +3,17 @@
 All notable changes to this project will be documented in this file.
 
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## [v0.2.0]
+
+### (9f85a6a) git: support http, https, and ssh remotes
+
+### (dbe2700) gitignore: local builds
+
+### (69ec840) gh: verify all req perms during init
+
+### (ca984e2) cli: allow explicit version override
+
+### (312101d) build: add flag to disable now-default bin stripping
 
 ## [v0.1.0]
 
