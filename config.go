@@ -93,7 +93,7 @@ func parseFlags() *Config {
 	flag.StringVar(&cfg.LDFlags, "ldflags", "", "additional ldflags for go build")
 	flag.BoolVar(&cfg.SkipConfirm, "skip-confirm", false, "skip interactive confirmation prompt")
 	flag.BoolVar(&cfg.SkipTests, "skip-tests", false, "skip running go test ./...")
-	flag.StringVar(&cfg.DistDir, "dist", "dist", "output directory for distribution archives")
+	flag.StringVar(&cfg.DistDir, "dist", ".dist", "output directory for distribution archives")
 	flag.StringVar(&cfg.Dir, "dir", ".", "project directory (default: current directory)")
 	flag.BoolVar(&showVersion, "version", false, "print gh-release version and exit")
 
